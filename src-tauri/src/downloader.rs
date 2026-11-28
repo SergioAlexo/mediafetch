@@ -543,19 +543,76 @@ fn archive_args(opts: &DownloadOptions, global_archive: Option<String>) -> Vec<S
     }
 }
 
-/// `--restrict-filenames` drops every non-Latin character instead of
-/// transliterating it, so Cyrillic/CJK/etc. titles all collapse to the same
-/// name ("_ - _.mp3"). Each new song then silently overwrites the previous one
-/// while still reporting success. In that mode, make sure the video id is part
-/// of the filename so names stay unique.
-fn unique_template(template: &str, restrict: bool) -> String {
-    if !restrict || template.contains("%(id)") {
-        return template.to_string();
+/// Text fields that may appear in a filename template and can hold Cyrillic.
+const TRANSLIT_FIELDS: &[&str] = &[
+    "title", "fulltitle", "alt_title", "artist", "artists", "album_artist", "creator",
+    "uploader", "channel", "album", "track", "playlist", "playlist_title",
+];
+
+/// Russian/Ukrainian → Latin. yt-dlp's `--restrict-filenames` deletes every
+/// non-Latin character, so Cyrillic titles all collapsed to "_ - _.mp3" and
+/// each song overwrote the previous one. Transliterating first keeps names
+/// readable and unique. Letters sharing a romanisation are grouped.
+const CYRILLIC_TRANSLIT: &[(&str, &str)] = &[
+    ("а", "a"), ("б", "b"), ("в", "v"), ("[гґ]", "g"), ("д", "d"), ("[еэ]", "e"),
+    ("ё", "yo"), ("є", "ye"), ("ж", "zh"), ("з", "z"), ("[иі]", "i"), ("ї", "yi"),
+    ("[йы]", "y"), ("к", "k"), ("л", "l"), ("м", "m"), ("н", "n"), ("о", "o"),
+    ("п", "p"), ("р", "r"), ("с", "s"), ("т", "t"), ("у", "u"), ("ф", "f"),
+    ("х", "kh"), ("ц", "ts"), ("ч", "ch"), ("ш", "sh"), ("щ", "shch"), ("[ъь]", ""),
+    ("ю", "yu"), ("я", "ya"),
+];
+
+/// For ASCII-only mode: rewrites the template to use transliterated copies
+/// (`mf_title`, …) of its text fields and returns the yt-dlp args that create
+/// them. The copies only feed the filename — embedded tags keep the original
+/// Cyrillic, which DJ software searches on.
+fn ascii_filename_args(template: &str) -> (String, Vec<String>) {
+    static FIELD: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"%\(([a-z_]+(?:,[a-z_]+)*)\)").unwrap());
+    let mut used: Vec<&str> = Vec::new();
+    let rewritten = FIELD.replace_all(template, |caps: &regex::Captures| {
+        let names: Vec<String> = caps[1]
+            .split(',')
+            .map(|n| match TRANSLIT_FIELDS.iter().find(|f| **f == n) {
+                Some(f) => {
+                    if !used.contains(f) {
+                        used.push(f);
+                    }
+                    format!("mf_{n}")
+                }
+                None => n.to_string(),
+            })
+            .collect();
+        format!("%({})", names.join(","))
+    });
+    if used.is_empty() {
+        return (template.to_string(), Vec::new());
     }
-    match template.rfind(".%(ext)s") {
-        Some(i) => format!("{} [%(id)s]{}", &template[..i], &template[i..]),
-        None => format!("{template} [%(id)s]"),
+    let mut args = Vec::new();
+    // `%(f|)s` is empty when the field is missing, so `.+` doesn't match and
+    // mf_f stays unset — template fallbacks like `mf_artist,mf_uploader` work.
+    for f in &used {
+        args.push("--parse-metadata".into());
+        args.push(format!("%({f}|)s:(?P<mf_{f}>.+)"));
     }
+    let fields = used.iter().map(|f| format!("mf_{f}")).collect::<Vec<_>>().join(",");
+    for (from, to) in CYRILLIC_TRANSLIT {
+        let upper_from = from.to_uppercase();
+        let mut upper_to = to.chars();
+        let upper_to = match upper_to.next() {
+            Some(c) => c.to_uppercase().chain(upper_to).collect::<String>(),
+            None => String::new(),
+        };
+        for (pat, rep) in [(from.to_string(), to.to_string()), (upper_from, upper_to)] {
+            args.extend([
+                "--replace-in-metadata".into(),
+                fields.clone(),
+                pat,
+                rep,
+            ]);
+        }
+    }
+    (rewritten.into_owned(), args)
 }
 
 pub fn build_args(
@@ -609,7 +666,13 @@ pub fn build_args(
     } else {
         settings.output_template.trim()
     };
-    let template = unique_template(template, settings.restrict_filenames);
+    let template = if settings.restrict_filenames {
+        let (t, translit) = ascii_filename_args(template);
+        args.extend(translit);
+        t
+    } else {
+        template.to_string()
+    };
     args.extend([
         "-o".into(),
         std::path::Path::new(&settings.download_dir)
@@ -1673,15 +1736,14 @@ mod archive_tests {
     use super::*;
 
     #[test]
-    fn ascii_only_filenames_get_the_video_id() {
-        let t = "%(artist,uploader)s - %(title)s.%(ext)s";
-        assert_eq!(unique_template(t, false), t);
-        assert_eq!(
-            unique_template(t, true),
-            "%(artist,uploader)s - %(title)s [%(id)s].%(ext)s"
-        );
-        assert_eq!(unique_template("%(title)s [%(id)s].%(ext)s", true), "%(title)s [%(id)s].%(ext)s");
-        assert_eq!(unique_template("%(title)s", true), "%(title)s [%(id)s]");
+    fn ascii_only_filenames_use_transliterated_fields() {
+        let (t, args) = ascii_filename_args("%(artist,uploader)s - %(title).100s [%(id)s].%(ext)s");
+        assert_eq!(t, "%(mf_artist,mf_uploader)s - %(mf_title).100s [%(id)s].%(ext)s");
+        assert!(args.contains(&"%(artist|)s:(?P<mf_artist>.+)".to_string()));
+        assert!(args.windows(3).any(|w| w == ["mf_artist,mf_uploader,mf_title", "Щ", "Shch"]));
+        let (t, args) = ascii_filename_args("%(id)s.%(ext)s");
+        assert_eq!(t, "%(id)s.%(ext)s");
+        assert!(args.is_empty());
     }
 
     #[test]

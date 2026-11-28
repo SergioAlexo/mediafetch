@@ -218,7 +218,7 @@ const en = {
   "set.notificationsHint": "Notify when downloads finish",
   "set.restrictFilenames": "ASCII-only filenames",
   "set.restrictFilenamesHint":
-    "Replace accented/non-Latin characters (é→e, Tiësto→Tiesto) — workaround for Errno 22 write failures on some Windows setups",
+    "Latin-only filenames (é→e, Руки Вверх→Ruki_Vverkh; tags keep the original) — workaround for Errno 22 write failures on some Windows setups",
   "set.autoRetry": "Auto-retry failed downloads",
   "set.autoRetryHint": "{n} attempts before leaving it as Failed — helps with transient file/network errors",
   "set.media": "Media defaults",
@@ -716,7 +716,7 @@ const uk: Record<MsgKey, string> = {
   "set.notificationsHint": "Сповіщати про завершення завантажень",
   "set.restrictFilenames": "Лише ASCII в іменах файлів",
   "set.restrictFilenamesHint":
-    "Замінює символи з діакритикою (é→e, Tiësto→Tiesto) — обхід помилки Errno 22 на деяких Windows",
+    "Лише латиниця в іменах (é→e, Руки Вверх→Ruki_Vverkh; теги без змін) — обхід помилки Errno 22 на деяких Windows",
   "set.autoRetry": "Автоповтор невдалих завантажень",
   "set.autoRetryHint": "{n} спроб перед тим, як позначити як помилку — допомагає з тимчасовими збоями",
   "set.media": "Медіа за замовчуванням",
@@ -1206,7 +1206,7 @@ const ru: Record<MsgKey, string> = {
   "set.notificationsHint": "Уведомлять о завершении загрузок",
   "set.restrictFilenames": "Только ASCII в именах файлов",
   "set.restrictFilenamesHint":
-    "Заменяет символы с диакритикой (é→e, Tiësto→Tiesto) — обход ошибки Errno 22 на некоторых Windows",
+    "Только латиница в именах (é→e, Руки Вверх→Ruki_Vverkh; теги без изменений) — обход ошибки Errno 22 на некоторых Windows",
   "set.autoRetry": "Автоповтор неудачных загрузок",
   "set.autoRetryHint": "{n} попыток перед тем, как пометить как ошибку — помогает с временными сбоями",
   "set.media": "Медиа по умолчанию",
