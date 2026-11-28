@@ -543,6 +543,21 @@ fn archive_args(opts: &DownloadOptions, global_archive: Option<String>) -> Vec<S
     }
 }
 
+/// `--restrict-filenames` drops every non-Latin character instead of
+/// transliterating it, so Cyrillic/CJK/etc. titles all collapse to the same
+/// name ("_ - _.mp3"). Each new song then silently overwrites the previous one
+/// while still reporting success. In that mode, make sure the video id is part
+/// of the filename so names stay unique.
+fn unique_template(template: &str, restrict: bool) -> String {
+    if !restrict || template.contains("%(id)") {
+        return template.to_string();
+    }
+    match template.rfind(".%(ext)s") {
+        Some(i) => format!("{} [%(id)s]{}", &template[..i], &template[i..]),
+        None => format!("{template} [%(id)s]"),
+    }
+}
+
 pub fn build_args(
     app: &AppHandle,
     opts: &DownloadOptions,
@@ -594,6 +609,7 @@ pub fn build_args(
     } else {
         settings.output_template.trim()
     };
+    let template = unique_template(template, settings.restrict_filenames);
     args.extend([
         "-o".into(),
         std::path::Path::new(&settings.download_dir)
@@ -1655,6 +1671,18 @@ async fn finish_history(app: &AppHandle, task: &DownloadTask, settings: &Setting
 #[cfg(test)]
 mod archive_tests {
     use super::*;
+
+    #[test]
+    fn ascii_only_filenames_get_the_video_id() {
+        let t = "%(artist,uploader)s - %(title)s.%(ext)s";
+        assert_eq!(unique_template(t, false), t);
+        assert_eq!(
+            unique_template(t, true),
+            "%(artist,uploader)s - %(title)s [%(id)s].%(ext)s"
+        );
+        assert_eq!(unique_template("%(title)s [%(id)s].%(ext)s", true), "%(title)s [%(id)s].%(ext)s");
+        assert_eq!(unique_template("%(title)s", true), "%(title)s [%(id)s]");
+    }
 
     #[test]
     fn global_archive_is_used_when_the_task_has_none() {
