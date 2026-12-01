@@ -1,6 +1,6 @@
 [package]
 name = "mediafetch"
-version = "0.5.5"
+version = "0.6.0"
 description = "A yt-dlp + FFmpeg GUI"
 edition = "2021"
 
