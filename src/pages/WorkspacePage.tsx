@@ -41,7 +41,7 @@ import {
   sourceAbrOf,
   TUNEMYMUSIC_URL,
 } from "@/lib/presets";
-import { cn, extractUrls, formatDuration, formatEta, groupRank, statusRank } from "@/lib/utils";
+import { cn, extractUrls, formatDuration, formatEta, groupRank, sortByStatusRank, statusRank } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -150,7 +150,7 @@ export function WorkspacePage() {
   // download first, then sort for display only: active work at the top,
   // finished work at the bottom (rendered.rank table). The backend queue
   // order still decides what starts next — this never touches it. Tasks
-  // inside a group keep their playlist order -- see TaskGroup.
+  // inside a group are ranked the same way — see TaskGroup.
   const rendered = useMemo(() => {
     const seen = new Set<string>();
     const rows: { type: "single" | "group"; task?: DownloadTask; groupId?: string }[] = [];
@@ -888,6 +888,10 @@ const TaskGroup = memo(function TaskGroup({
 }) {
   const t = useT();
   const [collapsed, setCollapsed] = useState(false);
+  // Same order as top-level links: what's downloading on top, then queued,
+  // finished at the bottom. Ties keep playlist order (the sort is stable),
+  // so queued tracks still read in the order they'll start.
+  const ordered = useMemo(() => sortByStatusRank(tasks), [tasks]);
   if (tasks.length === 0) return null;
   const done = tasks.filter((t) => t.status === "completed").length;
   const failed = tasks.filter((t) => t.status === "failed").length;
@@ -913,10 +917,10 @@ const TaskGroup = memo(function TaskGroup({
       </button>
       {!collapsed &&
         (tasks.length > VIRTUALIZE_GROUP_AT ? (
-          <VirtualGroupRows tasks={tasks} idIndex={idIndex} queueLength={queueLength} />
+          <VirtualGroupRows tasks={ordered} idIndex={idIndex} queueLength={queueLength} />
         ) : (
           <div className="mt-1 space-y-1.5 pl-2">
-            {tasks.map((task) => (
+            {ordered.map((task) => (
               <QueueItem
                 key={task.id}
                 task={task}
