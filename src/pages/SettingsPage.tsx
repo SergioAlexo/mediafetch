@@ -428,6 +428,13 @@ export function SettingsPage() {
               onCheckedChange={(v) => set({ embedMetadata: v })}
             />
           </Row>
+          <Row label={t("set.cleanTags")} hint={t("set.cleanTagsHint")}>
+            <Switch
+              checked={settings.cleanTags}
+              onCheckedChange={(v) => set({ cleanTags: v })}
+              disabled={!settings.embedMetadata}
+            />
+          </Row>
           <Row label={t("set.jointStereo")} hint={t("set.jointStereoHint")}>
             <Switch
               checked={settings.jointStereo}

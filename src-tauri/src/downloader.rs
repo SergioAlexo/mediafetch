@@ -564,8 +564,8 @@ const CYRILLIC_TRANSLIT: &[(&str, &str)] = &[
 
 /// For ASCII-only mode: rewrites the template to use transliterated copies
 /// (`mf_title`, …) of its text fields and returns the yt-dlp args that create
-/// them. The copies only feed the filename — embedded tags keep the original
-/// Cyrillic, which DJ software searches on.
+/// them. The copies only feed the filename; embedded tags keep the original
+/// script (Music Tag Cleaner's Cyrillic ⇄ Latin step decides the tag spelling).
 fn ascii_filename_args(template: &str) -> (String, Vec<String>) {
     static FIELD: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"%\(([a-z_]+(?:,[a-z_]+)*)\)").unwrap());
@@ -615,6 +615,142 @@ fn ascii_filename_args(template: &str) -> (String, Vec<String>) {
     (rewritten.into_owned(), args)
 }
 
+/// YouTube's category names. yt-dlp falls back to these for the genre tag when
+/// a video has no real genre, which is why every download came out "Music".
+const YOUTUBE_CATEGORIES: &str = "Music|Entertainment|People & Blogs|Film & Animation|Gaming|\
+Comedy|Education|Howto & Style|Nonprofits & Activism|Science & Technology|Sports|\
+Travel & Events|Autos & Vehicles|Pets & Animals|News & Politics";
+
+/// "Clean tags for DJ use": yt-dlp metadata rules that write tags the way
+/// Music Tag Cleaner would otherwise have to fix them. Checked against 143 of
+/// the owner's downloads, where the cleaner rewrote genre, album, artist,
+/// title and year on most files. Rules run in order, each on the last's result:
+///
+/// 1. title  = YouTube Music's clean `track` name when there is one;
+/// 2. artist = the first credited artist, not the comma-joined list;
+/// 3. no artist at all → split an "Artist - Title" video title;
+/// 4. still none → the channel, minus " - Topic"/"VEVO" and stray spaces;
+/// 5. a title that repeats the artist ("Artist — Title") loses the prefix;
+/// 6. "(Official Video)", "(Lyrics)", "(Audio)", "(feat. …)", "(From …)" are
+///    dropped. Remix/mix names are kept: they tell versions apart;
+/// 7. year = release year, falling back to the upload year;
+/// 8. genre only when it's a real one, never a YouTube category;
+/// 9. album, description, synopsis and comment are left empty. The source URL
+///    stays in `purl`, which Music Tag Cleaner reads as Source URL.
+///
+/// They rewrite `title`/`artist` themselves, not only the `meta_` copies, so
+/// the filename template picks up the cleaned names too. They must run before
+/// `ascii_filename_args`, whose transliterated copies are taken from them.
+/// Verified end to end with yt-dlp 2026.07.04 + ffmpeg 8.1.
+fn clean_tag_args() -> Vec<String> {
+    const SEP: &str = "|||"; // joins two fields into one parse source
+    let pm = |from: String, to: &str| ["--parse-metadata".to_string(), format!("{from}:{to}")];
+    let rm = |fields: &str, pat: &str, rep: &str| {
+        ["--replace-in-metadata".to_string(), fields.into(), pat.into(), rep.into()]
+    };
+    let mut a: Vec<String> = Vec::new();
+    a.extend(pm("%(track,title)s".into(), "(?P<title>.+)"));
+    a.extend(pm("%(artists.0,artist,creators.0,creator|)s".into(), "(?P<artist>.+)"));
+    a.extend(pm(
+        format!("%(artist|)s{SEP}%(title)s"),
+        r"^\|\|\|(?P<artist>.+?)\s+[-–—]\s+(?P<title>.+)$",
+    ));
+    a.extend(pm("%(artist,uploader|)s".into(), "(?P<artist>.+)"));
+    a.extend(rm("artist", r"\s+-\s+Topic$|(?<=\S)VEVO$|^\s+|\s+$", ""));
+    a.extend(pm(
+        format!("%(artist)s{SEP}%(title)s"),
+        r"(?i)^(?P<mf_prefix>.+)\|\|\|(?P=mf_prefix)\s*[-–—:]\s*(?P<title>.+)$",
+    ));
+    for pat in TITLE_JUNK {
+        a.extend(rm("title", pat, ""));
+    }
+    a.extend(rm("artist,title", r"\s{2,}", " "));
+    // yt-dlp prefers `track` over `title` for the title tag; pin the result.
+    a.extend(pm("title".into(), "(?P<meta_title>.+)"));
+    a.extend(pm(
+        "%(release_year,release_date>%Y,upload_date>%Y|)s".into(),
+        r"(?P<meta_date>\d{4})",
+    ));
+    a.extend(pm("%(genre,genres|)l".into(), "(?P<meta_genre>.*)"));
+    a.extend(rm("meta_genre", &format!("(?i)^(?:{YOUTUBE_CATEGORIES})$"), ""));
+    // An empty meta_ field makes yt-dlp write the tag empty, i.e. remove it.
+    for field in ["meta_album", "meta_description", "meta_synopsis", "meta_comment"] {
+        a.extend(pm(String::new(), &format!("(?P<{field}>)")));
+    }
+    // `purl` and `comment` share one source; with comment emptied above,
+    // purl needs its own copy or it would be dropped along with it.
+    a.extend(pm("webpage_url".into(), "(?P<meta_purl>.+)"));
+    a
+}
+
+/// Title clutter removed by [`clean_tag_args`], in order (Python regex).
+const TITLE_JUNK: &[&str] = &[
+    r"(?i)\s*[\(\[]\s*official(?:\s+(?:music|lyrics?|hd|4k|audio|video|visuali[sz]er|clip))*\s*[\)\]]",
+    r"(?i)\s*[\(\[]\s*(?:music\s+video|lyrics?(?:\s+video)?|audio|visuali[sz]er|hd|hq|4k|video\s*clip|clip\s+officiel)\s*[\)\]]",
+    r"(?i)\s*[\(\[]\s*(?:feat|ft|featuring)\b[^\)\]]*[\)\]]|\s+(?:feat|ft|featuring)\.?\s.*$",
+    r"(?i)\s*[\(\[]\s*from\s+[^\)\]]*[\)\]]",
+    r"^\s+|\s+$",
+];
+
+/// The per-postprocessor ffmpeg args (`--postprocessor-args`). yt-dlp uses
+/// only the most specific key that matches ("Metadata" beats "ffmpeg"), so
+/// everything for one step goes into one string, custom ffmpeg args included,
+/// or adding `-write_id3v1 0` would silently drop them for that step.
+///
+/// yt-dlp's metadata and cover steps both pass ffmpeg `-write_id3v1 1`, so
+/// every MP3 got a second, ID3v1 tag (30-char Latin-1 fields that mangle
+/// Cyrillic) that Music Tag Cleaner's "Standardize Tag Format" then had to
+/// strip. A later `-write_id3v1 0` wins. The option exists only in ffmpeg's
+/// MP3 muxer, so it is never passed for anything else.
+fn postprocessor_args(
+    opts: &DownloadOptions,
+    mp3: bool,
+    embeds_metadata: bool,
+    embeds_thumbnail: bool,
+) -> Vec<String> {
+    let custom = opts.custom_ffmpeg_args.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let mut metadata_pp: Vec<String> = Vec::new();
+    if let Some(meta) = &opts.metadata {
+        for (key, value) in [
+            ("title", &meta.title),
+            ("artist", &meta.artist),
+            ("album", &meta.album),
+            ("genre", &meta.genre),
+        ] {
+            if let Some(v) = value.as_deref().filter(|v| !v.trim().is_empty()) {
+                let safe = v.replace('"', "'");
+                metadata_pp.push(format!("-metadata \"{key}={safe}\""));
+            }
+        }
+    }
+    let mut thumbnail_pp: Vec<String> = Vec::new();
+    if mp3 {
+        if embeds_metadata {
+            metadata_pp.push("-write_id3v1 0".into());
+        }
+        if embeds_thumbnail {
+            thumbnail_pp.push("-write_id3v1 0".into());
+        }
+    }
+    let mut args = Vec::new();
+    for (pp, mut parts) in [("Metadata", metadata_pp), ("EmbedThumbnail", thumbnail_pp)] {
+        if parts.is_empty() {
+            continue;
+        }
+        if let Some(extra) = custom {
+            parts.push(extra.to_string());
+        }
+        args.push("--postprocessor-args".into());
+        args.push(format!("{pp}:{}", parts.join(" ")));
+    }
+    // Advanced/custom passthrough, set per-preset, for every other step.
+    if let Some(extra) = custom {
+        args.push("--postprocessor-args".into());
+        args.push(format!("ffmpeg:{extra}"));
+    }
+    args
+}
+
 pub fn build_args(
     app: &AppHandle,
     opts: &DownloadOptions,
@@ -623,6 +759,11 @@ pub fn build_args(
 ) -> Result<Vec<String>, String> {
     let mut args: Vec<String> = Vec::new();
     let is_audio = opts.kind == "audio";
+    let audio_format = opts.audio_format.as_deref().unwrap_or("mp3");
+    let include_images = opts.include_images.unwrap_or(false);
+    let embeds_metadata = settings.embed_metadata && !include_images;
+    let embeds_thumbnail =
+        settings.embed_thumbnail && !include_images && !(is_audio && audio_format == "wav");
 
     // Warnings are deliberately kept. They carry the reason a format went
     // missing ("Only images are available for download", "…requires a GVS PO
@@ -657,6 +798,10 @@ pub fn build_args(
     // --windows-filenames and UTF-8 I/O forced; this sidesteps that entirely.
     if settings.restrict_filenames {
         args.push("--restrict-filenames".into());
+    }
+
+    if is_audio && embeds_metadata && settings.clean_tags {
+        args.extend(clean_tag_args());
     }
 
     // Output location
@@ -736,9 +881,7 @@ pub fn build_args(
     // the processors run on the .jpg: EmbedThumbnail then aborts the whole
     // download, since only audio/video containers can hold a thumbnail, and
     // the metadata processor re-muxes the picture through ffmpeg for nothing.
-    let audio_format = opts.audio_format.as_deref().unwrap_or("mp3");
-    let include_images = opts.include_images.unwrap_or(false);
-    if settings.embed_thumbnail && !include_images && !(is_audio && audio_format == "wav") {
+    if embeds_thumbnail {
         args.push("--embed-thumbnail".into());
         // YouTube thumbnails are 16:9, so the embedded cover came out as a
         // letterboxed rectangle. Convert to JPEG and centre-crop to a square
@@ -761,7 +904,7 @@ pub fn build_args(
             ]);
         }
     }
-    if settings.embed_metadata && !include_images {
+    if embeds_metadata {
         args.push("--embed-metadata".into());
     }
 
@@ -837,31 +980,12 @@ pub fn build_args(
         args.push("--no-playlist".into());
     }
 
-    // Metadata overrides via the ffmpeg metadata postprocessor
-    if let Some(meta) = &opts.metadata {
-        let mut parts: Vec<String> = Vec::new();
-        for (key, value) in [
-            ("title", &meta.title),
-            ("artist", &meta.artist),
-            ("album", &meta.album),
-            ("genre", &meta.genre),
-        ] {
-            if let Some(v) = value.as_deref().filter(|v| !v.trim().is_empty()) {
-                let safe = v.replace('"', "'");
-                parts.push(format!("-metadata \"{key}={safe}\""));
-            }
-        }
-        if !parts.is_empty() {
-            args.push("--postprocessor-args".into());
-            args.push(format!("Metadata:{}", parts.join(" ")));
-        }
-    }
-
-    // Advanced/custom passthrough, set per-preset.
-    if let Some(extra) = opts.custom_ffmpeg_args.as_deref().filter(|s| !s.trim().is_empty()) {
-        args.push("--postprocessor-args".into());
-        args.push(format!("ffmpeg:{}", extra.trim()));
-    }
+    args.extend(postprocessor_args(
+        opts,
+        is_audio && audio_format == "mp3",
+        embeds_metadata,
+        embeds_thumbnail,
+    ));
     if let Some(extra) = opts.custom_ytdlp_args.as_deref().filter(|s| !s.trim().is_empty()) {
         args.extend(shell_split(extra).map_err(|e| format!("Custom yt-dlp arguments: {e}"))?);
     }
@@ -1734,6 +1858,75 @@ async fn finish_history(app: &AppHandle, task: &DownloadTask, settings: &Setting
 #[cfg(test)]
 mod archive_tests {
     use super::*;
+
+    fn audio_opts() -> DownloadOptions {
+        DownloadOptions { kind: "audio".into(), url: "https://youtu.be/x".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn clean_tag_rules_cover_artist_purl_and_junk_fields() {
+        let args = clean_tag_args();
+        assert_eq!(args[1], "%(track,title)s:(?P<title>.+)");
+        assert!(args.iter().any(|a| a == "%(artists.0,artist,creators.0,creator|)s:(?P<artist>.+)"));
+        assert!(args.iter().any(|a| a == "webpage_url:(?P<meta_purl>.+)"));
+        for f in ["meta_album", "meta_description", "meta_synopsis", "meta_comment"] {
+            assert!(args.contains(&format!(":(?P<{f}>)")), "{f}");
+        }
+        assert!(args.iter().any(|a| a.starts_with("(?i)^(?:Music|Entertainment")));
+    }
+
+    #[test]
+    fn title_junk_strips_promo_tags_but_keeps_remix_names() {
+        // Rust's regex has the same syntax as Python's for these patterns.
+        let clean = |t: &str| {
+            TITLE_JUNK
+                .iter()
+                .fold(t.to_string(), |acc, p| regex::Regex::new(p).unwrap().replace_all(&acc, "").into_owned())
+        };
+        assert_eq!(clean("Ліхтарики [Official Video]"), "Ліхтарики");
+        assert_eq!(clean("Song (Official Music Video)"), "Song");
+        assert_eq!(clean("Song (Lyrics)"), "Song");
+        assert_eq!(clean("DANCE! (feat. Ciscaux & Wassup Rocker)"), "DANCE!");
+        assert_eq!(clean("Song ft. Somebody"), "Song");
+        assert_eq!(clean("Let It Go (From \"Frozen\")"), "Let It Go");
+        assert_eq!(clean("Transmission (Joris Voorn Remix)"), "Transmission (Joris Voorn Remix)");
+        assert_eq!(clean("Dancin (Extended Mix)"), "Dancin (Extended Mix)");
+        assert_eq!(clean("Left Right"), "Left Right");
+    }
+
+    #[test]
+    fn mp3_downloads_never_get_an_id3v1_tag() {
+        let args = postprocessor_args(&audio_opts(), true, true, true);
+        assert_eq!(
+            args,
+            [
+                "--postprocessor-args",
+                "Metadata:-write_id3v1 0",
+                "--postprocessor-args",
+                "EmbedThumbnail:-write_id3v1 0"
+            ]
+        );
+        assert!(postprocessor_args(&audio_opts(), false, true, true).is_empty());
+    }
+
+    #[test]
+    fn metadata_overrides_and_custom_ffmpeg_args_share_the_metadata_key() {
+        let opts = DownloadOptions {
+            metadata: Some(crate::types::MetadataOverrides { title: Some("T".into()), ..Default::default() }),
+            custom_ffmpeg_args: Some(" -foo 1 ".into()),
+            ..audio_opts()
+        };
+        let args = postprocessor_args(&opts, true, true, false);
+        assert_eq!(
+            args,
+            [
+                "--postprocessor-args",
+                "Metadata:-metadata \"title=T\" -write_id3v1 0 -foo 1",
+                "--postprocessor-args",
+                "ffmpeg:-foo 1"
+            ]
+        );
+    }
 
     #[test]
     fn ascii_only_filenames_use_transliterated_fields() {

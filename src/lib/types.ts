@@ -167,6 +167,7 @@ export interface Settings {
   /** Centre-crop the embedded cover to a square (audio downloads). */
   squareThumbnail: boolean;
   embedMetadata: boolean;
+  cleanTags: boolean;
   /** Use joint stereo when encoding constant-bitrate MP3. */
   jointStereo: boolean;
   /** Default sample rate for re-encoded audio; a preset's own override wins. */

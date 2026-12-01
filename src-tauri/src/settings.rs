@@ -191,6 +191,11 @@ pub struct Settings {
     /// Centre-crop the embedded cover to a square (audio downloads).
     pub square_thumbnail: bool,
     pub embed_metadata: bool,
+    /// Tidy embedded tags for DJ software (audio downloads): first artist
+    /// only, no "(Official Video)"/feat. in titles, release year, and none of
+    /// YouTube's filler (genre "Music", album, description). See
+    /// `downloader::clean_tag_args`.
+    pub clean_tags: bool,
     /// Use joint stereo when encoding constant-bitrate MP3 (better quality
     /// per bit; off encodes plain stereo channels independently).
     pub joint_stereo: bool,
@@ -265,6 +270,7 @@ impl Default for Settings {
             embed_thumbnail: true,
             square_thumbnail: true,
             embed_metadata: true,
+            clean_tags: true,
             joint_stereo: true,
             audio_sample_rate: "48000".into(),
             write_subs: false,
