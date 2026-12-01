@@ -245,17 +245,25 @@ pub async fn check_playlists(
         if i > 0 && settings.sleep_requests > 0.0 {
             tokio::time::sleep(std::time::Duration::from_secs_f64(settings.sleep_requests)).await;
         }
-        let archive = archive_path(&app, &p.id)?;
+        // One playlist whose archive can't be opened is that playlist's
+        // error, not a reason to skip every playlist after it.
+        let archive = archive_path(&app, &p.id);
         let mut check = PlaylistCheck {
             playlist_id: p.id.clone(),
             title: p.title.clone(),
             new_entries: Vec::new(),
-            archive_file: archive.to_string_lossy().into_owned(),
+            archive_file: archive
+                .as_ref()
+                .map(|a| a.to_string_lossy().into_owned())
+                .unwrap_or_default(),
             error: None,
         };
-        match list_entries(&app, &p.url, &settings).await {
-            Ok((_, entries)) => check.new_entries = diff_new(entries, &read_archive(&archive)),
+        match archive {
             Err(e) => check.error = Some(e),
+            Ok(archive) => match list_entries(&app, &p.url, &settings).await {
+                Ok((_, entries)) => check.new_entries = diff_new(entries, &read_archive(&archive)),
+                Err(e) => check.error = Some(e),
+            },
         }
         record_check(&app, &check);
         checks.push(check);
