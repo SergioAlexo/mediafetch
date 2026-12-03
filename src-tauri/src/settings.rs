@@ -57,6 +57,11 @@ const MUSIC_320_MIGRATION: &str = "music-320-defaults";
 const ONBOARDING_MIGRATION: &str = "onboarding-skip-existing";
 const AUTO_UPDATE_COMPONENTS_MIGRATION: &str = "auto-update-components";
 const AUTO_UPDATE_EVERYTHING_MIGRATION: &str = "auto-update-everything";
+const FILENAME_ID_MIGRATION: &str = "filename-id";
+
+/// The video id keeps two uploads with the same artist and title from
+/// overwriting each other.
+pub const DEFAULT_OUTPUT_TEMPLATE: &str = "%(artist,uploader)s - %(title)s [%(id)s].%(ext)s";
 
 /// Photos *and* videos, exactly as the site stores them. The "media" quality
 /// preset resolves to a single progressive file, which is the only thing an
@@ -276,7 +281,7 @@ impl Default for Settings {
             write_subs: false,
             embed_subs: true,
             sub_langs: "en".into(),
-            output_template: "%(artist,uploader)s - %(title)s.%(ext)s".into(),
+            output_template: DEFAULT_OUTPUT_TEMPLATE.into(),
             notifications: true,
             concurrent_fragments: 4,
             retries: 0,
@@ -333,10 +338,6 @@ pub fn load(app: &AppHandle) -> Settings {
     // Settings files written before presets existed load with an empty list.
     if settings.presets.is_empty() {
         settings.presets = default_presets();
-    }
-    // Migrate the pre-0.1.4 default filename template to the new default.
-    if settings.output_template.trim() == "%(title)s [%(id)s].%(ext)s" {
-        settings.output_template = "%(artist,uploader)s - %(title)s.%(ext)s".into();
     }
     if !settings.presets.iter().any(|p| p.id == settings.default_preset_id) {
         settings.default_preset_id = settings.presets[0].id.clone();
@@ -405,6 +406,7 @@ pub fn load(app: &AppHandle) -> Settings {
         migrated = true;
     }
     migrated |= apply_auto_update_everything(&mut settings);
+    migrated |= apply_filename_id(&mut settings);
     if migrated {
         let _ = save(app, &settings);
     }
@@ -425,6 +427,22 @@ fn apply_auto_update_everything(settings: &mut Settings) -> bool {
     true
 }
 
+/// One-time: puts the video id back on the end of file names. 0.1.4 to 0.6.0
+/// dropped it from the default (and stripped it from the older default), so
+/// two tracks with the same artist and title overwrote each other. Only the
+/// two stock templates are changed; a custom one is left alone.
+fn apply_filename_id(settings: &mut Settings) -> bool {
+    if settings.migrations.iter().any(|m| m == FILENAME_ID_MIGRATION) {
+        return false;
+    }
+    settings.migrations.push(FILENAME_ID_MIGRATION.into());
+    let old = ["%(artist,uploader)s - %(title)s.%(ext)s", "%(title)s [%(id)s].%(ext)s"];
+    if old.contains(&settings.output_template.trim()) {
+        settings.output_template = DEFAULT_OUTPUT_TEMPLATE.into();
+    }
+    true
+}
+
 /// Atomic, so a crash mid-write can't leave a truncated file — which would
 /// load as defaults and silently drop every preset and preference.
 pub fn save(app: &AppHandle, settings: &Settings) -> Result<(), String> {
@@ -436,6 +454,21 @@ pub fn save(app: &AppHandle, settings: &Settings) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filename_id_comes_back_on_stock_templates_only() {
+        let mut s = Settings::default();
+        s.output_template = "%(artist,uploader)s - %(title)s.%(ext)s".into();
+        assert!(apply_filename_id(&mut s));
+        assert_eq!(s.output_template, DEFAULT_OUTPUT_TEMPLATE);
+        assert!(!apply_filename_id(&mut s));
+
+        let mut custom = Settings::default();
+        custom.output_template = "%(title)s.%(ext)s".into();
+        assert!(apply_filename_id(&mut custom));
+        assert_eq!(custom.output_template, "%(title)s.%(ext)s");
+        assert!(DEFAULT_OUTPUT_TEMPLATE.contains("[%(id)s]"));
+    }
 
     #[test]
     fn old_settings_without_playlist_fields_still_load() {

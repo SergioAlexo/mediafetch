@@ -817,8 +817,8 @@ export function SettingsPage() {
               <div className="space-y-1.5">
                 {(
                   [
-                    ["tpl.e.artistTitle", "%(artist,uploader)s - %(title)s.%(ext)s"],
-                    ["tpl.e.titleId", "%(title)s [%(id)s].%(ext)s"],
+                    ["tpl.e.artistTitle", "%(artist,uploader)s - %(title)s [%(id)s].%(ext)s"],
+                    ["tpl.e.titleId", "%(artist,uploader)s - %(title)s.%(ext)s"],
                     ["tpl.e.numbered", "%(playlist_index)02d - %(title)s.%(ext)s"],
                     ["tpl.e.dated", "%(upload_date)s %(title)s.%(ext)s"],
                   ] as [MsgKey, string][]

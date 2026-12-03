@@ -807,7 +807,7 @@ pub fn build_args(
     // Output location
     std::fs::create_dir_all(&settings.download_dir).map_err(|e| e.to_string())?;
     let template = if settings.output_template.trim().is_empty() {
-        "%(title)s [%(id)s].%(ext)s"
+        crate::settings::DEFAULT_OUTPUT_TEMPLATE
     } else {
         settings.output_template.trim()
     };
