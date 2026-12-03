@@ -543,24 +543,86 @@ fn archive_args(opts: &DownloadOptions, global_archive: Option<String>) -> Vec<S
     }
 }
 
-/// Text fields that may appear in a filename template and can hold Cyrillic.
+/// Text fields that may appear in a filename template and can hold non-Latin text.
 const TRANSLIT_FIELDS: &[&str] = &[
     "title", "fulltitle", "alt_title", "artist", "artists", "album_artist", "creator",
     "uploader", "channel", "album", "track", "playlist", "playlist_title",
 ];
 
-/// Russian/Ukrainian → Latin. yt-dlp's `--restrict-filenames` deletes every
-/// non-Latin character, so Cyrillic titles all collapsed to "_ - _.mp3" and
-/// each song overwrote the previous one. Transliterating first keeps names
-/// readable and unique. Letters sharing a romanisation are grouped.
-const CYRILLIC_TRANSLIT: &[(&str, &str)] = &[
-    ("а", "a"), ("б", "b"), ("в", "v"), ("[гґ]", "g"), ("д", "d"), ("[еэ]", "e"),
-    ("ё", "yo"), ("є", "ye"), ("ж", "zh"), ("з", "z"), ("[иі]", "i"), ("ї", "yi"),
-    ("[йы]", "y"), ("к", "k"), ("л", "l"), ("м", "m"), ("н", "n"), ("о", "o"),
-    ("п", "p"), ("р", "r"), ("с", "s"), ("т", "t"), ("у", "u"), ("ф", "f"),
-    ("х", "kh"), ("ц", "ts"), ("ч", "ch"), ("ш", "sh"), ("щ", "shch"), ("[ъь]", ""),
-    ("ю", "yu"), ("я", "ya"),
+/// Non-Latin letters → Latin, for ASCII-only file names. yt-dlp's
+/// `--restrict-filenames` deletes every letter it can't fold to ASCII, so
+/// Cyrillic, Hebrew, Arabic… titles all collapsed to "_ - _.mp3" and each song
+/// overwrote the previous one. Transliterating first keeps names readable and
+/// unique. Each entry is (regex, replacement, has upper case); letters sharing
+/// a romanisation are grouped, and multi-letter patterns come before the single
+/// letters they contain. Latin accents are left to yt-dlp, which folds them.
+const TRANSLIT: &[(&str, &str, bool)] = &[
+    // Cyrillic: Russian, Ukrainian, Belarusian, Serbian/Macedonian, Kazakh.
+    ("а", "a", true), ("б", "b", true), ("в", "v", true), ("[гґғ]", "g", true),
+    ("д", "d", true), ("[еэ]", "e", true), ("ё", "yo", true), ("є", "ye", true),
+    ("ж", "zh", true), ("з", "z", true), ("[иі]", "i", true), ("ї", "yi", true),
+    ("[йы]", "y", true), ("[кқ]", "k", true), ("л", "l", true), ("м", "m", true),
+    ("[нң]", "n", true), ("[оө]", "o", true), ("п", "p", true), ("р", "r", true),
+    ("с", "s", true), ("т", "t", true), ("[уўүұ]", "u", true), ("ф", "f", true),
+    ("[хһ]", "kh", true), ("ц", "ts", true), ("ч", "ch", true), ("ш", "sh", true),
+    ("щ", "shch", true), ("[ъь]", "", true), ("ю", "yu", true), ("я", "ya", true),
+    ("ә", "a", true), ("ђ", "dj", true), ("ј", "j", true), ("љ", "lj", true),
+    ("њ", "nj", true), ("ћ", "c", true), ("џ", "dz", true), ("ѓ", "gj", true),
+    ("ќ", "kj", true), ("ѕ", "dz", true),
+    // Greek.
+    ("αυ", "av", true), ("ευ", "ev", true), ("ου", "ou", true), ("μπ", "b", true),
+    ("ντ", "d", true), ("γκ", "g", true), ("[αά]", "a", true), ("β", "v", true),
+    ("γ", "g", true), ("δ", "d", true), ("[εέ]", "e", true), ("ζ", "z", true),
+    ("[ηή]", "i", true), ("θ", "th", true), ("[ιίϊ]", "i", true), ("κ", "k", true),
+    ("λ", "l", true), ("μ", "m", true), ("ν", "n", true), ("ξ", "x", true),
+    ("[οό]", "o", true), ("π", "p", true), ("ρ", "r", true), ("[σς]", "s", true),
+    ("τ", "t", true), ("[υύϋ]", "y", true), ("φ", "f", true), ("χ", "ch", true),
+    ("ψ", "ps", true), ("[ωώ]", "o", true),
+    // Hebrew. Vowel points and cantillation go; א/ע carrying a vowel letter
+    // read as that vowel, so עומר → omr and אופק → opk rather than aomr.
+    ("[\\u0591-\\u05C7]", "", false), ("[׳״]", "", false),
+    ("[אע]ו", "o", false), ("[אע]י", "i", false), ("וו", "v", false), ("יי", "y", false),
+    ("ה\\b", "a", false), ("[אע]", "a", false), ("ב", "b", false), ("ג", "g", false),
+    ("ד", "d", false), ("ה", "h", false), ("ו", "o", false), ("ז", "z", false),
+    ("ח", "ch", false), ("ט", "t", false), ("י", "i", false), ("[כךק]", "k", false),
+    ("ל", "l", false), ("[מם]", "m", false), ("[נן]", "n", false), ("ס", "s", false),
+    ("[פף]", "p", false), ("[צץ]", "ts", false), ("ר", "r", false), ("ש", "sh", false),
+    ("ת", "t", false),
+    // Arabic and Persian. Short-vowel marks and tatweel go.
+    ("[\\u064B-\\u065F\\u0670\\u0640]", "", false), ("[اأإآٱ]", "a", false),
+    ("ب", "b", false), ("پ", "p", false), ("[تط]", "t", false), ("ث", "th", false),
+    ("ج", "j", false), ("چ", "ch", false), ("[حه]", "h", false), ("خ", "kh", false),
+    ("[دض]", "d", false), ("ذ", "dh", false), ("ر", "r", false), ("[زظ]", "z", false),
+    ("ژ", "zh", false), ("[سص]", "s", false), ("ش", "sh", false), ("غ", "gh", false),
+    ("ف", "f", false), ("ق", "q", false), ("[كک]", "k", false), ("گ", "g", false),
+    ("ل", "l", false), ("م", "m", false), ("ن", "n", false), ("[وؤ]", "w", false),
+    ("[يىیئ]", "y", false), ("ة", "a", false), ("[عء]", "", false),
+    // Georgian.
+    ("ა", "a", false), ("ბ", "b", false), ("გ", "g", false), ("დ", "d", false),
+    ("ე", "e", false), ("ვ", "v", false), ("ზ", "z", false), ("[თტ]", "t", false),
+    ("ი", "i", false), ("[კქ]", "k", false), ("ლ", "l", false), ("მ", "m", false),
+    ("ნ", "n", false), ("ო", "o", false), ("[პფ]", "p", false), ("ჟ", "zh", false),
+    ("რ", "r", false), ("ს", "s", false), ("უ", "u", false), ("ღ", "gh", false),
+    ("ყ", "q", false), ("შ", "sh", false), ("[ჩჭ]", "ch", false), ("[ცწ]", "ts", false),
+    ("ძ", "dz", false), ("ხ", "kh", false), ("ჯ", "j", false), ("ჰ", "h", false),
+    // Armenian.
+    ("ու", "u", true), ("և", "ev", false), ("ա", "a", true), ("բ", "b", true),
+    ("գ", "g", true), ("դ", "d", true), ("[եէ]", "e", true), ("զ", "z", true),
+    ("ը", "y", true), ("[թտ]", "t", true), ("ժ", "zh", true), ("ի", "i", true),
+    ("լ", "l", true), ("խ", "kh", true), ("[ծց]", "ts", true), ("[կք]", "k", true),
+    ("հ", "h", true), ("ձ", "dz", true), ("ղ", "gh", true), ("[ճչ]", "ch", true),
+    ("մ", "m", true), ("յ", "y", true), ("ն", "n", true), ("շ", "sh", true),
+    ("[ոօ]", "o", true), ("[պփ]", "p", true), ("ջ", "j", true), ("[ռր]", "r", true),
+    ("ս", "s", true), ("վ", "v", true), ("ւ", "v", true), ("ֆ", "f", true),
 ];
+
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
 
 /// For ASCII-only mode: rewrites the template to use transliterated copies
 /// (`mf_title`, …) of its text fields and returns the yt-dlp args that create
@@ -596,20 +658,18 @@ fn ascii_filename_args(template: &str) -> (String, Vec<String>) {
         args.push(format!("%({f}|)s:(?P<mf_{f}>.+)"));
     }
     let fields = used.iter().map(|f| format!("mf_{f}")).collect::<Vec<_>>().join(",");
-    for (from, to) in CYRILLIC_TRANSLIT {
-        let upper_from = from.to_uppercase();
-        let mut upper_to = to.chars();
-        let upper_to = match upper_to.next() {
-            Some(c) => c.to_uppercase().chain(upper_to).collect::<String>(),
-            None => String::new(),
-        };
-        for (pat, rep) in [(from.to_string(), to.to_string()), (upper_from, upper_to)] {
-            args.extend([
-                "--replace-in-metadata".into(),
-                fields.clone(),
-                pat,
-                rep,
-            ]);
+    for &(from, to, cased) in TRANSLIT {
+        let mut variants = vec![(from.to_string(), to.to_string())];
+        if cased {
+            // Upper case and title case ("Щ", "Μπ"); "[αά]" has no title case.
+            for pat in [from.to_uppercase(), capitalize(from)] {
+                if !variants.iter().any(|(p, _)| *p == pat) {
+                    variants.push((pat, capitalize(to)));
+                }
+            }
+        }
+        for (pat, rep) in variants {
+            args.extend(["--replace-in-metadata".into(), fields.clone(), pat, rep]);
         }
     }
     (rewritten.into_owned(), args)
@@ -1937,6 +1997,29 @@ mod archive_tests {
         let (t, args) = ascii_filename_args("%(id)s.%(ext)s");
         assert_eq!(t, "%(id)s.%(ext)s");
         assert!(args.is_empty());
+    }
+
+    #[test]
+    fn ascii_only_filenames_cover_other_alphabets() {
+        let (_, args) = ascii_filename_args(crate::settings::DEFAULT_OUTPUT_TEMPLATE);
+        let has = |pat: &str, rep: &str| args.windows(2).any(|w| w == [pat, rep]);
+        assert!(has("ש", "sh"), "Hebrew");
+        assert!(has("[\\u0591-\\u05C7]", ""), "Hebrew vowel points");
+        assert!(has("ش", "sh"), "Arabic");
+        assert!(has("Μπ", "B"), "Greek title case");
+        assert!(has("ΜΠ", "B"), "Greek upper case");
+        assert!(has("Ђ", "Dj"), "Serbian");
+        assert!(has("ჯ", "j"), "Georgian");
+        assert!(has("Խ", "Kh"), "Armenian");
+        // Every pattern must be a valid regex (yt-dlp uses Python's `re`,
+        // whose syntax these share with the regex crate).
+        for w in args.chunks(4).filter(|c| c[0] == "--replace-in-metadata") {
+            regex::Regex::new(&w[2]).unwrap_or_else(|e| panic!("{}: {e}", w[2]));
+        }
+        // Windows caps a command line at 32,767 UTF-16 units; leave plenty
+        // of room for every other argument.
+        let len: usize = args.iter().map(|a| a.encode_utf16().count() + 3).sum();
+        assert!(len < 20_000, "{len}");
     }
 
     #[test]
