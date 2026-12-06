@@ -41,7 +41,7 @@ import {
   sourceAbrOf,
   TUNEMYMUSIC_URL,
 } from "@/lib/presets";
-import { cn, extractUrls, formatDuration, formatEta, groupRank, sortByStatusRank, statusRank } from "@/lib/utils";
+import { cn, extractUrls, formatDuration, formatEta, groupRank, sortGroupTasks, statusRank } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -889,9 +889,10 @@ const TaskGroup = memo(function TaskGroup({
   const t = useT();
   const [collapsed, setCollapsed] = useState(false);
   // Same order as top-level links: what's downloading on top, then queued,
-  // finished at the bottom. Ties keep playlist order (the sort is stable),
-  // so queued tracks still read in the order they'll start.
-  const ordered = useMemo(() => sortByStatusRank(tasks), [tasks]);
+  // finished at the bottom. Queued tracks keep playlist order (the order
+  // they'll start); finished tracks list newest first, so a sync's new songs
+  // sit at the top of the done pile.
+  const ordered = useMemo(() => sortGroupTasks(tasks), [tasks]);
   if (tasks.length === 0) return null;
   const done = tasks.filter((t) => t.status === "completed").length;
   const failed = tasks.filter((t) => t.status === "failed").length;

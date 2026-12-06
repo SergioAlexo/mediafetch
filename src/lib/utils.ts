@@ -34,6 +34,24 @@ export function sortByStatusRank<T extends { status: TaskStatus }>(items: T[]): 
   return [...items].sort((a, b) => statusRank(a.status) - statusRank(b.status));
 }
 
+/**
+ * A playlist group's rows: same status ranking as sortByStatusRank, but
+ * finished tracks list newest first, so each sync's new songs show at the top
+ * of the done pile instead of under everything downloaded before. Unfinished
+ * tracks keep queue order (the order they'll start).
+ */
+export function sortGroupTasks<
+  T extends { status: TaskStatus; completedAt?: number | null }
+>(items: T[]): T[] {
+  return [...items].sort(
+    (a, b) =>
+      statusRank(a.status) - statusRank(b.status) ||
+      (a.status === "completed" && b.status === "completed"
+        ? (b.completedAt ?? 0) - (a.completedAt ?? 0)
+        : 0)
+  );
+}
+
 /** The rank of a group of tasks is its most-active member's rank. */
 export function groupRank(statuses: TaskStatus[]): number {
   return statuses.reduce((best, s) => Math.min(best, statusRank(s)), 4);

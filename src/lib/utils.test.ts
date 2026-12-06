@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractMediaId, groupRank, normalizeUrl, sortByStatusRank, statusRank } from "./utils";
+import { extractMediaId, groupRank, normalizeUrl, sortByStatusRank, sortGroupTasks, statusRank } from "./utils";
 import type { TaskStatus } from "./types";
 
 describe("extractMediaId", () => {
@@ -81,6 +81,23 @@ describe("sortByStatusRank", () => {
 
   it("ranks cancelled the same as failed", () => {
     expect(statusRank("cancelled")).toBe(statusRank("failed"));
+  });
+});
+
+describe("sortGroupTasks", () => {
+  function item(status: TaskStatus, tag: string, completedAt?: number) {
+    return { status, tag, completedAt };
+  }
+
+  it("lists completed tracks newest first, below unfinished ones", () => {
+    const items = [
+      item("completed", "old", 100),
+      item("queued", "q1"),
+      item("completed", "new", 300),
+      item("queued", "q2"),
+      item("completed", "mid", 200),
+    ];
+    expect(sortGroupTasks(items).map((i) => i.tag)).toEqual(["q1", "q2", "new", "mid", "old"]);
   });
 });
 
