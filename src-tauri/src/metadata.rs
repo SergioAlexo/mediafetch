@@ -180,8 +180,18 @@ pub(crate) fn thumbnail_of(v: &Value) -> Option<String> {
     })
 }
 
-/// One `yt-dlp -J` run. Returns the JSON on success, or yt-dlp's error.
+/// One `yt-dlp -J` run. Returns the JSON on success, or the error to show:
+/// yt-dlp's own, unless the cookie source in Settings is what broke.
 pub(crate) async fn probe(app: &AppHandle, url: &str, settings: &Settings) -> Result<Vec<u8>, String> {
+    // A broken cookie source fails every link before the site is reached;
+    // say which setting to change instead of passing on a SQLite error.
+    probe_raw(app, url, settings)
+        .await
+        .map_err(|e| crate::cookies::settings_problem(&e, settings).unwrap_or(e))
+}
+
+/// [`probe`] with yt-dlp's error line as is.
+async fn probe_raw(app: &AppHandle, url: &str, settings: &Settings) -> Result<Vec<u8>, String> {
     let ytdlp = binaries::ytdlp_path(app)?;
 
     let mut cmd = tokio::process::Command::new(&ytdlp);
@@ -250,9 +260,14 @@ pub async fn analyze(app: &AppHandle, url: &str, settings: &Settings) -> Result<
     // user the previous attempt's noise.
     downloader::clear_log(app, &downloader::analyze_log_id(url));
 
-    let stdout = match probe(app, url, settings).await {
+    let stdout = match probe_raw(app, url, settings).await {
         Ok(out) => out,
         Err(message) => {
+            // gallery-dl gets the same cookie settings and would only fail
+            // again, with a less helpful message.
+            if let Some(problem) = crate::cookies::settings_problem(&message, settings) {
+                return Err(problem);
+            }
             // Photo posts and profile galleries are invisible to yt-dlp — it
             // only ever sees video formats — so a failure here is exactly
             // where gallery-dl earns its place.

@@ -188,6 +188,8 @@ async fn check_browser(app: &AppHandle, browser: &str) -> CookieCheck {
         )
     } else if text.contains("could not find") {
         format!("No {pretty} profile found on this computer.")
+    } else if let Some(problem) = source_problem(&text, browser) {
+        problem
     } else {
         let detail = text
             .lines()
@@ -198,6 +200,68 @@ async fn check_browser(app: &AppHandle, browser: &str) -> CookieCheck {
         detail
     });
     check
+}
+
+/// [`source_problem`] for the browser these settings hand to yt-dlp, if any
+/// (a cookies.txt file wins over a browser, so then there is none).
+pub fn settings_problem(error: &str, settings: &Settings) -> Option<String> {
+    if !settings.cookies_file.trim().is_empty() {
+        return None;
+    }
+    source_problem(error, &settings.cookies_from_browser)
+}
+
+/// The cookie source in Settings itself is broken: yt-dlp stopped while
+/// reading the browser's cookies, before it touched the link. Returns what
+/// to tell the user, or `None` when the error is about something else.
+///
+/// Every download fails the same way until the setting changes, and the raw
+/// errors ("no such table: moz_cookies") read like a bug in the app.
+pub fn source_problem(error: &str, browser: &str) -> Option<String> {
+    let browser = browser.trim();
+    if browser.is_empty() {
+        return None;
+    }
+    let lower = error.to_lowercase();
+    let pretty = pretty_browser(browser);
+    const TURN_OFF: &str = "Public videos and playlists don't need cookies: set Settings → \
+                            Cookies from browser to Off, or pick a browser you're signed in with.";
+
+    // An empty or half-written cookies.sqlite: left behind by an uninstalled
+    // browser, or a profile that was never used. yt-dlp picks the most
+    // recently modified profile, so a stray one shadows the real one.
+    if lower.contains("no such table: moz_cookies")
+        || lower.contains("no such table: cookies")
+        || lower.contains("file is not a database")
+        || lower.contains("database disk image is malformed")
+    {
+        return Some(format!(
+            "Couldn't read cookies from {pretty}: its cookie database is empty or damaged. \
+             This happens when {pretty} was uninstalled or its profile was never used. \
+             {TURN_OFF}"
+        ));
+    }
+    if lower.contains("could not find") && lower.contains("cookies database") {
+        return Some(format!(
+            "Couldn't read cookies from {pretty}: no {pretty} profile was found on this \
+             computer. {TURN_OFF}"
+        ));
+    }
+    if lower.contains("could not copy") && lower.contains("cookie database") {
+        return Some(format!(
+            "{pretty} is running and holds its cookie database locked. Close it completely \
+             (including anything left in the system tray), then retry. Or use a cookies.txt \
+             file in Settings → Cookies instead."
+        ));
+    }
+    if lower.contains("failed to decrypt with dpapi") {
+        return Some(format!(
+            "Windows blocks reading cookies from {pretty}: Chrome-based browsers encrypt them \
+             so only the browser itself can open them. Export a cookies.txt file with a \
+             browser extension and select it in Settings → Cookies. {TURN_OFF}"
+        ));
+    }
+    None
 }
 
 /// "Extracted 715 cookies from firefox" -> 715
@@ -219,5 +283,45 @@ fn pretty_browser(browser: &str) -> String {
         "opera" => "Opera".into(),
         "vivaldi" => "Vivaldi".into(),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_firefox_profile_points_at_the_setting() {
+        let msg = source_problem("ERROR: no such table: moz_cookies", "firefox").unwrap();
+        assert!(msg.contains("Firefox"), "{msg}");
+        assert!(msg.contains("Cookies from browser to Off"), "{msg}");
+    }
+
+    #[test]
+    fn missing_profile_locked_db_and_dpapi_are_explained() {
+        let missing = "ERROR: could not find firefox cookies database in C:\\Users\\x\\AppData";
+        assert!(source_problem(missing, "firefox").unwrap().contains("no Firefox profile"));
+        let locked = "ERROR: Could not copy Chrome cookie database. See  https://github.com/yt-dlp/yt-dlp/issues/7271";
+        assert!(source_problem(locked, "brave").unwrap().starts_with("Brave is running"));
+        let dpapi = "ERROR: Failed to decrypt with DPAPI. See  https://github.com/yt-dlp/yt-dlp/issues/10927";
+        assert!(source_problem(dpapi, "chrome").unwrap().contains("cookies.txt"));
+    }
+
+    #[test]
+    fn other_errors_and_no_browser_are_left_alone() {
+        assert!(source_problem("ERROR: [youtube] abc: Video unavailable", "firefox").is_none());
+        assert!(source_problem("ERROR: no such table: moz_cookies", "").is_none());
+    }
+
+    #[test]
+    fn a_cookies_file_means_the_browser_is_not_used() {
+        let mut settings = Settings {
+            cookies_from_browser: "firefox".into(),
+            ..Settings::default()
+        };
+        let err = "ERROR: no such table: moz_cookies";
+        assert!(settings_problem(err, &settings).is_some());
+        settings.cookies_file = "C:/c.txt".into();
+        assert!(settings_problem(err, &settings).is_none());
     }
 }

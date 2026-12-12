@@ -1635,10 +1635,18 @@ async fn run_download(app: AppHandle, mut task: DownloadTask) {
                 .unwrap_or_else(|| "yt-dlp exited with an error".into())
         };
         let failure = classify_failure(&raw_error);
-        let error = friendly_error(&raw_error, failure);
+        // A broken cookie source in Settings: no retry fixes it, and the raw
+        // SQLite error points nowhere near the setting that does.
+        let cookie_problem = crate::cookies::settings_problem(&raw_error, &settings);
+        let error = cookie_problem
+            .clone()
+            .unwrap_or_else(|| friendly_error(&raw_error, failure));
 
         // A missing sign-in stays missing however many times we try.
-        if task.retry_count < settings.auto_retry_limit && failure != FailureKind::Auth {
+        if task.retry_count < settings.auto_retry_limit
+            && failure != FailureKind::Auth
+            && cookie_problem.is_none()
+        {
             // Some failures (file locked by AV scan, a brief network blip)
             // reliably succeed on a plain retry — don't make the user click
             // for those. A short pause gives whatever held the file/network
