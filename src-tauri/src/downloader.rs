@@ -372,6 +372,7 @@ pub fn ytdlp_supports_js_runtimes(app: &AppHandle) -> bool {
     static CACHE: OnceLock<Mutex<Option<(FileStamp, bool)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(None));
 
+    let _run = binaries::start_run_blocking(binaries::YTDLP);
     let Ok(path) = binaries::ytdlp_path(app) else {
         return false;
     };
@@ -1248,6 +1249,7 @@ fn cbr_bitrate(source_abr: Option<f64>) -> u32 {
 
 /// Quick metadata-only probe for the source audio bitrate (kbps).
 async fn probe_abr(app: &AppHandle, url: &str, settings: &Settings) -> Option<f64> {
+    let _run = binaries::start_run(binaries::YTDLP).await;
     let ytdlp = binaries::ytdlp_path(app).ok()?;
     let mut cmd = tokio::process::Command::new(&ytdlp);
     force_utf8_io(&mut cmd);
@@ -1335,6 +1337,8 @@ async fn run_download(app: AppHandle, mut task: DownloadTask) {
     }
 
     let gallery = is_gallery(&task.options);
+    // Held until this function returns, i.e. past the process's exit.
+    let _run = binaries::start_run(if gallery { binaries::GALLERYDL } else { binaries::YTDLP }).await;
     let tool = if gallery {
         binaries::gallerydl_path(&app)
     } else {

@@ -63,7 +63,9 @@ function BinaryCard({ bin }: { bin: BinaryStatus }) {
   // A progress event only arrives once the backend is actually moving bytes, so
   // between the click and that first event there is nothing to report on yet.
   const active =
-    !!progress && (progress.phase === "downloading" || progress.phase === "extracting");
+    !!progress && (progress.phase === "downloading" ||
+      progress.phase === "extracting" ||
+      progress.phase === "waiting");
   // `installing` covers the click-to-first-progress-event gap (and outright
   // failures), so the button can't be double-clicked into concurrent installs.
   const busy = installing || active;
@@ -301,6 +303,8 @@ function BinaryCard({ bin }: { bin: BinaryStatus }) {
                 ? t("c.starting")
                 : progress.phase === "extracting"
                   ? t("c.extracting")
+                  : progress.phase === "waiting"
+                    ? t("c.waitingIdle")
                   : `${t("c.downloading")} ${formatBytes(progress.downloaded)}${
                       progress.total > 0 ? ` / ${formatBytes(progress.total)}` : ""
                     }`}

@@ -207,6 +207,140 @@ pub fn ytdlp_path(app: &AppHandle) -> Result<PathBuf, String> {
     })
 }
 
+/// What every running process of ours is using, and which components an
+/// install is swapping right now.
+///
+/// yt-dlp and gallery-dl are PyInstaller one-file builds: while they run they
+/// keep reading their bundled, compressed modules from their own exe path. The
+/// startup auto-update moved a new build into that path under analyses that
+/// were already running, which then read the new file's bytes at the old
+/// offsets and died with "Error -3 while decompressing data: incorrect header
+/// check" — and gallery-dl, run as the fallback for those failures, was then
+/// locked when its own update tried to replace it (os error 32). So an install
+/// waits for the component to go idle before swapping it, and new runs wait
+/// out the swap, which is only a couple of renames.
+struct Usage {
+    name: &'static str,
+    running: usize,
+    swapping: bool,
+}
+
+static USAGE: std::sync::Mutex<Vec<Usage>> = std::sync::Mutex::new(Vec::new());
+
+fn usage<'a>(all: &'a mut Vec<Usage>, name: &'static str) -> &'a mut Usage {
+    let i = match all.iter().position(|u| u.name == name) {
+        Some(i) => i,
+        None => {
+            all.push(Usage { name, running: 0, swapping: false });
+            all.len() - 1
+        }
+    };
+    &mut all[i]
+}
+
+/// Components a run of `tool` depends on: yt-dlp also starts Deno and FFmpeg
+/// mid-run, and gallery-dl starts FFmpeg.
+fn run_deps(tool: &'static str) -> &'static [&'static str] {
+    match tool {
+        YTDLP => &[YTDLP, DENO, FFMPEG],
+        GALLERYDL => &[GALLERYDL, FFMPEG],
+        DENO => &[DENO],
+        FFMPEG => &[FFMPEG],
+        _ => &[],
+    }
+}
+
+/// Marks `tool` (and what it starts) as in use until dropped. Keep it alive for
+/// as long as the process runs.
+#[must_use = "the tool counts as in use only while this is alive"]
+pub struct ToolRun(&'static str);
+
+impl Drop for ToolRun {
+    fn drop(&mut self) {
+        let mut all = USAGE.lock().unwrap();
+        for dep in run_deps(self.0) {
+            let u = usage(&mut all, dep);
+            u.running = u.running.saturating_sub(1);
+        }
+    }
+}
+
+fn try_start_run(tool: &'static str) -> Option<ToolRun> {
+    let mut all = USAGE.lock().unwrap();
+    if run_deps(tool).iter().any(|d| usage(&mut all, d).swapping) {
+        return None;
+    }
+    for dep in run_deps(tool) {
+        usage(&mut all, dep).running += 1;
+    }
+    Some(ToolRun(tool))
+}
+
+/// Register a run of `tool`, waiting first if an install is swapping it.
+pub async fn start_run(tool: &'static str) -> ToolRun {
+    loop {
+        if let Some(run) = try_start_run(tool) {
+            return run;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// [`start_run`] for synchronous callers.
+pub fn start_run_blocking(tool: &'static str) -> ToolRun {
+    loop {
+        if let Some(run) = try_start_run(tool) {
+            return run;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Clears the swapping mark when the install is done with the files.
+struct Swap(&'static str);
+
+impl Drop for Swap {
+    fn drop(&mut self) {
+        usage(&mut USAGE.lock().unwrap(), self.0).swapping = false;
+    }
+}
+
+/// [`begin_swap`] for user actions that shouldn't sit waiting: refuses while
+/// `name` is in use.
+fn try_swap(name: &str) -> Result<Swap, String> {
+    let name = component(name)?.name;
+    let mut all = USAGE.lock().unwrap();
+    let u = usage(&mut all, name);
+    if u.running > 0 || u.swapping {
+        return Err(format!(
+            "{name} is in use by a running download or analysis — try again once it finishes."
+        ));
+    }
+    u.swapping = true;
+    Ok(Swap(name))
+}
+
+/// Wait until nothing of ours is running `name`, then hold new runs off while
+/// its files are replaced.
+async fn begin_swap(app: &AppHandle, name: &'static str) -> Swap {
+    let mut told = false;
+    loop {
+        {
+            let mut all = USAGE.lock().unwrap();
+            let u = usage(&mut all, name);
+            if u.running == 0 && !u.swapping {
+                u.swapping = true;
+                return Swap(name);
+            }
+        }
+        if !told {
+            emit_progress(app, name, "waiting", 0, 0, None);
+            told = true;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
 pub fn gallerydl_path(app: &AppHandle) -> Result<PathBuf, String> {
     resolve(app, GALLERYDL).map(|(p, _)| p).ok_or_else(|| {
         "gallery-dl is not installed. Open the Components page to install it — it's what \
@@ -270,6 +404,7 @@ pub fn rollback(app: &AppHandle, name: &str) -> Result<(), String> {
     if !prev.join(&files[0]).is_file() {
         return Err("No previous version available to roll back to.".into());
     }
+    let _swap = try_swap(name)?;
     for f in &files {
         let cur = dir.join(f);
         let old = prev.join(f);
@@ -298,6 +433,7 @@ pub fn uninstall(app: &AppHandle, name: &str) -> Result<(), String> {
     if files.is_empty() {
         return Err(format!("Unknown binary: {name}"));
     }
+    let _swap = try_swap(name)?;
     for f in &files {
         let _ = std::fs::remove_file(dir.join(f));
         let _ = std::fs::remove_file(dir.join("previous").join(f));
@@ -353,15 +489,18 @@ fn parse_version(name: &str, first_line: &str) -> String {
 }
 
 fn installed_version(name: &str, path: &Path) -> Option<String> {
-    let arg = component(name).ok()?.version_arg;
-    run_version(path, arg).map(|line| parse_version(name, &line))
+    let comp = component(name).ok()?;
+    let _run = start_run_blocking(comp.name);
+    run_version(path, comp.version_arg).map(|line| parse_version(name, &line))
 }
 
 /// First line of `<tool> --version` (or `-version` for ffmpeg), if the tool is
 /// resolvable. Used for the diagnostics block in issue reports.
 pub fn tool_version(app: &AppHandle, name: &str) -> Option<String> {
+    let comp = component(name).ok()?;
+    let _run = start_run_blocking(comp.name);
     let (path, _) = resolve(app, name)?;
-    run_version(&path, component(name).ok()?.version_arg)
+    run_version(&path, comp.version_arg)
 }
 
 /// The proxy configured in the app settings ("" when unset).
@@ -682,7 +821,8 @@ async fn install_inner(app: &AppHandle, name: &str, version: Option<&str>) -> Re
                 .to_string(),
         );
     }
-    let repo = component(name)?.release_repo;
+    let comp = component(name)?;
+    let (repo, name) = (comp.release_repo, comp.name);
     let dir = bin_dir(app)?;
     remove_leftovers(&dir, name);
 
@@ -692,8 +832,11 @@ async fn install_inner(app: &AppHandle, name: &str, version: Option<&str>) -> Re
         None => latest_release(repo, &proxy).await?,
     };
     let asset = pick_asset(name, &release)?;
+    // The new build downloads while the current one keeps working; only the
+    // swap itself waits for running downloads and analyses to finish.
     let download = dir.join(format!("{name}-download.part"));
     download_to(app, name, asset, &download).await?;
+    let _swap = begin_swap(app, name).await;
 
     // Only now that the new build is safely on disk does the current one move
     // to the rollback slot. Backing up first meant a failed download replaced
@@ -806,6 +949,22 @@ fn extract_files(zip_path: &Path, dir: &Path, wanted: &[String]) -> Result<(), S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swap_waits_for_runs_and_runs_wait_for_swap() {
+        // A yt-dlp run also holds Deno and FFmpeg, which it starts mid-run.
+        let run = try_start_run(YTDLP).expect("idle tool starts");
+        assert!(try_swap(YTDLP).is_err());
+        assert!(try_swap(DENO).is_err());
+        assert!(try_swap(GALLERYDL).is_ok()); // dropped at once: not in use
+        drop(run);
+
+        let swap = try_swap(YTDLP).expect("idle tool swaps");
+        assert!(try_start_run(YTDLP).is_none());
+        assert!(try_start_run(GALLERYDL).is_some()); // unrelated tool unaffected
+        drop(swap);
+        assert!(try_start_run(YTDLP).is_some());
+    }
 
     fn release(tag: &str, name: Option<&str>, published_at: Option<&str>) -> GhRelease {
         GhRelease {

@@ -297,7 +297,9 @@ export interface BinaryStatus {
 
 export interface BinaryProgress {
   name: string;
-  phase: "downloading" | "extracting" | "done" | "error";
+  // "waiting": the new build is downloaded and waits for running downloads
+  // to finish before it is swapped in.
+  phase: "downloading" | "extracting" | "waiting" | "done" | "error";
   downloaded: number;
   total: number;
   message?: string | null;

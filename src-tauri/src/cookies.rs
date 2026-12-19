@@ -108,6 +108,7 @@ async fn check_browser(app: &AppHandle, browser: &str) -> CookieCheck {
         hint: None,
     };
 
+    let _run = binaries::start_run(binaries::YTDLP).await;
     let ytdlp = match binaries::ytdlp_path(app) {
         Ok(p) => p,
         Err(e) => {

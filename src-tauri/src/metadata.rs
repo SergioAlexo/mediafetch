@@ -74,6 +74,7 @@ async fn analyze_gallery(
     url: &str,
     settings: &Settings,
 ) -> Option<Result<AnalyzeResult, String>> {
+    let _run = binaries::start_run(binaries::GALLERYDL).await;
     let gallerydl = binaries::gallerydl_path(app).ok()?;
 
     let mut cmd = tokio::process::Command::new(&gallerydl);
@@ -192,6 +193,7 @@ pub(crate) async fn probe(app: &AppHandle, url: &str, settings: &Settings) -> Re
 
 /// [`probe`] with yt-dlp's error line as is.
 async fn probe_raw(app: &AppHandle, url: &str, settings: &Settings) -> Result<Vec<u8>, String> {
+    let _run = binaries::start_run(binaries::YTDLP).await;
     let ytdlp = binaries::ytdlp_path(app)?;
 
     let mut cmd = tokio::process::Command::new(&ytdlp);
