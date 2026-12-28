@@ -54,7 +54,6 @@ export function ThemeEditorDialog({
 }) {
   const settings = useApp((s) => s.settings);
   const saveCustomTheme = useApp((s) => s.saveCustomTheme);
-  const customThemes = useApp((s) => s.customThemes);
   const toast = useApp((s) => s.toast);
   const t = useT();
   const [draft, setDraft] = useState<Theme>(() => blankTheme("dark"));
@@ -76,7 +75,8 @@ export function ThemeEditorDialog({
       const current = useApp.getState().settings?.theme;
       if (current === previousApplied.current) {
         const id = current?.startsWith("custom:") ? current.slice(7) : null;
-        const applied = id ? customThemes.find((x) => x.id === id) ?? null : null;
+        // Read live: the copy from when the dialog opened predates a save.
+        const applied = id ? useApp.getState().customThemes.find((x) => x.id === id) ?? null : null;
         applyCustomTheme(applied);
         if (!id) {
           document.documentElement.classList.toggle(

@@ -67,6 +67,11 @@ const SB_CATEGORIES: [string, MsgKey][] = [
   ["preview", "set.sbPreview"],
 ];
 
+/** A non-negative whole number; the backend rejects the whole save otherwise. */
+function wholeNumber(value: string): number {
+  return Math.min(9999, Math.max(0, Math.trunc(Number(value)) || 0));
+}
+
 function Row({
   label,
   hint,
@@ -569,7 +574,7 @@ export function SettingsPage() {
               min={0}
               className="w-24 font-mono text-xs"
               value={settings.retries}
-              onChange={(e) => set({ retries: Math.max(0, Number(e.target.value) || 0) })}
+              onChange={(e) => set({ retries: wholeNumber(e.target.value) })}
               placeholder={t("set.auto")}
             />
           </Row>
@@ -580,7 +585,7 @@ export function SettingsPage() {
               className="w-24 font-mono text-xs"
               value={settings.fragmentRetries}
               onChange={(e) =>
-                set({ fragmentRetries: Math.max(0, Number(e.target.value) || 0) })
+                set({ fragmentRetries: wholeNumber(e.target.value) })
               }
               placeholder={t("set.auto")}
             />

@@ -33,8 +33,11 @@ fn get_settings(state: State<AppState>) -> Settings {
 
 #[tauri::command]
 fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> Result<(), String> {
-    settings::save(&app, &settings)?;
-    *state.settings.lock().unwrap() = settings;
+    {
+        let mut current = state.settings.lock().unwrap();
+        settings::save(&app, &settings)?;
+        *current = settings;
+    }
     // A raised parallel limit may allow more tasks to start.
     downloader::pump(&app);
     Ok(())
@@ -444,8 +447,8 @@ fn open_file(path: String) -> Result<(), String> {
 
 #[tauri::command]
 fn open_external(url: String) -> Result<(), String> {
-    if !url.starts_with("https://") {
-        return Err("only https URLs can be opened".into());
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("only web links can be opened".into());
     }
     tauri_plugin_opener::open_url(&url, None::<&str>).map_err(|e| e.to_string())
 }
@@ -569,6 +572,9 @@ fn main() {
     // reqwest is built without a bundled TLS crypto provider (see
     // Cargo.toml), so one has to be installed before the first request.
     // tauri-plugin-updater installs this same one; whichever runs first wins.
+    // rustls deprecates ring only for lacking post-quantum key exchange; the
+    // alternative (aws-lc) would ship a second crypto library next to it.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     tauri::Builder::default()
@@ -585,6 +591,14 @@ fn main() {
             if let tauri::WindowEvent::CloseRequested { .. } = event {
                 let app = window.app_handle();
                 let state = app.state::<AppState>();
+                // Take the tasks away from their runs first. Otherwise each
+                // kill reads as a failure: it's recorded in history, and the
+                // freed slot starts the next download as the app exits.
+                for t in state.queue.lock().unwrap().iter_mut() {
+                    if t.status.is_live() {
+                        t.status = TaskStatus::Paused;
+                    }
+                }
                 let pids: Vec<u32> = state.pids.lock().unwrap().values().copied().collect();
                 for pid in pids {
                     downloader::kill_tree(pid);

@@ -69,6 +69,27 @@ export function buildSyncItems(
   }));
 }
 
+/**
+ * Copy the results a sync recorded on the backend (last check, count, error)
+ * into the UI's settings, leaving everything else alone: replacing the whole
+ * object would drop an edit made while the sync ran and not saved yet.
+ */
+export function withSyncResults<S extends Pick<Settings, "watchedPlaylists">>(
+  current: S,
+  saved: Pick<Settings, "watchedPlaylists">
+): S {
+  const byId = new Map(saved.watchedPlaylists.map((p) => [p.id, p]));
+  return {
+    ...current,
+    watchedPlaylists: current.watchedPlaylists.map((p) => {
+      const s = byId.get(p.id);
+      return s
+        ? { ...p, lastChecked: s.lastChecked, lastNewCount: s.lastNewCount, lastError: s.lastError }
+        : p;
+    }),
+  };
+}
+
 const MODIFIER_KEYS = ["Control", "Shift", "Alt", "Meta", "AltGraph"];
 
 /** Plugin spelling of `KeyboardEvent.code`, or null for keys it cannot bind. */

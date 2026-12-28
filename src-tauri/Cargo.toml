@@ -24,8 +24,8 @@ tokio = { version = "1", features = ["process", "io-util", "time", "sync", "macr
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 futures-util = "0.3"
-# zip 4 matches tauri-plugin-updater's; only extraction is needed.
-zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64"] }
+# zip 9 matches tauri-plugin-updater's; only extraction is needed.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64"] }
 regex = "1"
 uuid = { version = "1", features = ["v4"] }
 

@@ -43,6 +43,18 @@ describe("normalizeUrl", () => {
     );
   });
 
+  it("ignores tracking params", () => {
+    expect(normalizeUrl("https://soundcloud.com/a/b?si=1&utm_source=x&in=a/sets/c")).toBe(
+      normalizeUrl("https://soundcloud.com/a/b")
+    );
+  });
+
+  it("keeps an id that lives in the query string", () => {
+    const post = (id: number) => `https://www.facebook.com/story.php?story_fbid=${id}&id=7`;
+    expect(normalizeUrl(post(1))).not.toBe(normalizeUrl(post(2)));
+    expect(normalizeUrl(`${post(1)}&mibextid=z`)).toBe(normalizeUrl(post(1)));
+  });
+
   it("distinguishes different paths", () => {
     expect(normalizeUrl("https://soundcloud.com/artist/track-a")).not.toBe(
       normalizeUrl("https://soundcloud.com/artist/track-b")

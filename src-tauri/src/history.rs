@@ -1,8 +1,8 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 
-use crate::fsutil::write_atomic;
+use crate::fsutil::{set_aside, write_atomic};
 use crate::types::{now_unix, HistoryEntry};
 
 /// Reject an import file bigger than this outright — a malformed or hostile
@@ -80,17 +80,32 @@ fn history_path(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 /// Read the file. Callers must already hold HISTORY_LOCK.
-fn read_unlocked(app: &AppHandle) -> Vec<HistoryEntry> {
-    history_path(app)
-        .ok()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+fn read_unlocked(app: &AppHandle) -> Result<Vec<HistoryEntry>, String> {
+    read_file(&history_path(app)?)
+}
+
+/// A missing file is an empty history. One that can't be read right now (held
+/// open by a virus scanner, say) is an error: treating it as empty made the
+/// next save replace the whole history with a single entry. A file that reads
+/// but doesn't parse is set aside before starting over.
+fn read_file(path: &Path) -> Result<Vec<HistoryEntry>, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("Couldn't read the download history: {e}")),
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(entries) => Ok(entries),
+        Err(_) => {
+            set_aside(path).map_err(|e| format!("The download history is damaged: {e}"))?;
+            Ok(Vec::new())
+        }
+    }
 }
 
 pub fn load(app: &AppHandle) -> Vec<HistoryEntry> {
     let _guard = HISTORY_LOCK.lock().unwrap();
-    read_unlocked(app)
+    read_unlocked(app).unwrap_or_default()
 }
 
 fn save(app: &AppHandle, entries: &[HistoryEntry]) {
@@ -106,7 +121,9 @@ fn save(app: &AppHandle, entries: &[HistoryEntry]) {
 /// Read-modify-write the history under one lock.
 fn update<F: FnOnce(&mut Vec<HistoryEntry>)>(app: &AppHandle, f: F) {
     let _guard = HISTORY_LOCK.lock().unwrap();
-    let mut entries = read_unlocked(app);
+    let Ok(mut entries) = read_unlocked(app) else {
+        return;
+    };
     f(&mut entries);
     save(app, &entries);
 }
@@ -123,7 +140,8 @@ pub fn remove(app: &AppHandle, id: &str) {
 }
 
 pub fn clear(app: &AppHandle) {
-    update(app, |entries| entries.clear());
+    let _guard = HISTORY_LOCK.lock().unwrap();
+    save(app, &[]);
 }
 
 /// Add one entry to an already-loaded list, without touching disk. Shared by
@@ -226,7 +244,7 @@ pub fn import(app: &AppHandle, path: &str) -> Result<ImportReport, String> {
         };
 
     let _guard = HISTORY_LOCK.lock().unwrap();
-    let mut entries = read_unlocked(app);
+    let mut entries = read_unlocked(app)?;
     let mut report = merge_import(&mut entries, incoming);
     apply_retention(&mut entries);
     save(app, &entries);
@@ -273,6 +291,25 @@ mod tests {
             media_key: media_key.map(String::from),
             source: Some("local".into()),
         }
+    }
+
+    #[test]
+    fn a_damaged_history_is_set_aside_and_an_unreadable_one_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("mf-history-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history.json");
+        assert!(read_file(&path).unwrap().is_empty()); // missing
+
+        std::fs::write(&path, "[{\"id\": tru").unwrap();
+        assert!(read_file(&path).unwrap().is_empty());
+        assert!(!path.exists());
+        let kept = std::fs::read_to_string(dir.join("history.json.damaged")).unwrap();
+        assert_eq!(kept, "[{\"id\": tru");
+
+        // A directory in its place stands in for "exists but can't be read".
+        std::fs::create_dir(&path).unwrap();
+        assert!(read_file(&path).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

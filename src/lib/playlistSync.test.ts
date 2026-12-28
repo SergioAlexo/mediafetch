@@ -4,6 +4,7 @@ import {
   presetForPlaylist,
   shortcutFromEvent,
   shortcutLabel,
+  withSyncResults,
   type PlaylistCheck,
 } from "./playlistSync";
 import type { MsgKey } from "./i18n";
@@ -113,5 +114,23 @@ describe("shortcutFromEvent", () => {
     expect(shortcutFromEvent(ev({ key: "ArrowUp", code: "ArrowUp", metaKey: true }))).toBe(
       "CommandOrControl+Up"
     );
+  });
+});
+
+describe("withSyncResults", () => {
+  it("takes the check results but keeps edits made while the sync ran", () => {
+    const edited = { ...settings, watchedPlaylists: [{ ...playlist, title: "Renamed" }] };
+    const saved = { watchedPlaylists: [{ ...playlist, lastChecked: 5, lastNewCount: 2 }] };
+    expect(withSyncResults(edited, saved)).toEqual({
+      ...settings,
+      watchedPlaylists: [
+        { ...playlist, title: "Renamed", lastChecked: 5, lastNewCount: 2, lastError: undefined },
+      ],
+    });
+  });
+
+  it("doesn't bring back a playlist removed meanwhile", () => {
+    const removed = { ...settings, watchedPlaylists: [] };
+    expect(withSyncResults(removed, settings).watchedPlaylists).toEqual([]);
   });
 });

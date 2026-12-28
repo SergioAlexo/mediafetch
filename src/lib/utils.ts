@@ -161,9 +161,13 @@ export function extractMediaId(url: string): string | null {
   return null;
 }
 
+/** Query params that say how a link was reached, not what it points at. */
+const NOISE_PARAM =
+  /^(utm_.+|si|list|index|start_radio|pp|t|feature|ab_channel|app|in|ref|ref_src|ref_url|src|s|igsh|igshid|img_index|fbclid|gclid|mibextid|rdid|share_url|is_from_webapp|sender_device|web_id|_r|_t)$/i;
+
 /**
  * A URL stripped down to the part that actually identifies the item: no
- * query string, no fragment, no trailing slash, scheme/host lowercased.
+ * tracking params, no fragment, no trailing slash, scheme/host lowercased.
  * Lets a playlist link (`…&list=…`) and the bare track link match.
  */
 export function normalizeUrl(url: string): string {
@@ -171,13 +175,17 @@ export function normalizeUrl(url: string): string {
     const u = new URL(url);
     const host = u.hostname.toLowerCase().replace(/^www\./, "").replace(/^music\./, "");
     const path = u.pathname.replace(/\/+$/, "");
-    // The id lives in the query string on some hosts (YouTube's "v="), and
-    // stripping the whole query would collapse every video on the same path
-    // into one key. Keep only that identifying param, drop the rest
-    // (playlist/list/index and tracking params carry no identity of their
-    // own).
+    // The id lives in the query string on some hosts, and stripping the whole
+    // query would collapse every video on the same path into one key. "v="
+    // is all the identity a YouTube link has; elsewhere (Facebook's
+    // "story_fbid=", say) keep whatever isn't known to be noise.
     const id = u.searchParams.get("v");
-    return id ? `${host}${path}?v=${id}` : `${host}${path}`;
+    if (id) return `${host}${path}?v=${id}`;
+    const rest = [...u.searchParams]
+      .filter(([k]) => !NOISE_PARAM.test(k))
+      .map(([k, v]) => `${k}=${v}`)
+      .sort();
+    return rest.length ? `${host}${path}?${rest.join("&")}` : `${host}${path}`;
   } catch {
     return url.trim().toLowerCase();
   }

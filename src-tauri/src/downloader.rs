@@ -1864,6 +1864,12 @@ fn friendly_error(error: &str, failure: FailureKind) -> String {
 }
 
 async fn fail_task(app: &AppHandle, task: &DownloadTask, settings: &Settings, error: String) {
+    // Paused or cancelled meanwhile: that choice stands.
+    if !owns_task(app, task) {
+        emit_queue(app);
+        pump(app);
+        return;
+    }
     clear_log(app, &task.id);
     push_log(app, &task.id, error.clone());
     let done = with_own_task(app, task, |t| {

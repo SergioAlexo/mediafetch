@@ -29,7 +29,7 @@ import {
 } from "./presets";
 import { extractUrls } from "./utils";
 import { mergeHistoryEntry } from "./history";
-import { buildSyncItems } from "./playlistSync";
+import { buildSyncItems, withSyncResults } from "./playlistSync";
 import { applyCustomTheme, customThemeId, type Theme } from "./theme";
 
 export type Page = "downloads" | "history" | "stats" | "logs" | "settings" | "binaries";
@@ -407,19 +407,21 @@ export const useApp = create<AppState>((set, get) => ({
       if (!update) return;
       // Restarting would kill running downloads; leave those to the badge
       // and the manual button on Components.
-      const busy = get().queue.some((t) =>
-        ["queued", "downloading", "postprocessing", "paused"].includes(t.status),
-      );
-      if (busy) {
+      const busy = () =>
+        get().drafts.length > 0 ||
+        get().queue.some((t) =>
+          ["queued", "downloading", "postprocessing", "paused"].includes(t.status),
+        );
+      const postponed = () =>
         void api.logAppMessage(`MediaFetch ${update.version} is available; not installing while downloads are active.`);
-        return;
-      }
+      if (busy()) return postponed();
       get().toast({
         title: translate(settings.language, "c.updatingApp", { v: update.version }),
         variant: "default",
       });
       void api.logAppMessage(`Updating MediaFetch to ${update.version}…`);
-      await installAppUpdate(undefined, update);
+      // Checked again once downloaded: links pasted meanwhile must survive.
+      if ((await installAppUpdate(undefined, update, busy)) === "busy") postponed();
     } catch (e) {
       // Offline or a failed install: the manual path on Components still works.
       void api.logAppMessage(`Automatic app update failed: ${String(e)}`);
@@ -448,7 +450,8 @@ export const useApp = create<AppState>((set, get) => ({
       const outcome = await api.checkPlaylists();
       // The check stamps lastChecked/lastNewCount on the backend; take them
       // back so the next settings save doesn't overwrite them with stale ones.
-      set({ settings: await api.getSettings() });
+      const saved = await api.getSettings();
+      set((s) => (s.settings ? { settings: withSyncResults(s.settings, saved) } : {}));
       if (outcome.alreadyRunning) {
         get().toast({ title: translate(lang, "pl.syncRunning"), variant: "default" });
         return;

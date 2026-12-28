@@ -164,7 +164,7 @@ fn is_playlist_url(url: &str) -> bool {
 /// playlist removed while the check ran is simply skipped.
 fn record_check(app: &AppHandle, check: &PlaylistCheck) {
     let state = app.state::<AppState>();
-    let snapshot = {
+    {
         let mut settings = state.settings.lock().unwrap();
         let Some(p) = settings.watched_playlists.iter_mut().find(|p| p.id == check.playlist_id)
         else {
@@ -178,9 +178,9 @@ fn record_check(app: &AppHandle, check: &PlaylistCheck) {
                 p.last_new_count = Some(check.new_entries.len() as u32);
             }
         }
-        settings.clone()
-    };
-    let _ = settings::save(app, &snapshot);
+        // Saved under the lock, so an older copy can't land on disk last.
+        let _ = settings::save(app, &settings);
+    }
 }
 
 /// Validate a pasted URL and prefill the add dialog.
@@ -324,12 +324,9 @@ pub fn set_playlist_sync_shortcut(app: AppHandle, shortcut: String) -> Result<()
         }
     }
     let state = app.state::<AppState>();
-    let snapshot = {
-        let mut settings = state.settings.lock().unwrap();
-        settings.playlist_sync_shortcut = shortcut;
-        settings.clone()
-    };
-    settings::save(&app, &snapshot)
+    let mut settings = state.settings.lock().unwrap();
+    settings.playlist_sync_shortcut = shortcut;
+    settings::save(&app, &settings)
 }
 
 /// Called when a playlist is removed from the list.

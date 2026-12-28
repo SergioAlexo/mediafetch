@@ -324,8 +324,15 @@ pub fn load(app: &AppHandle) -> Settings {
         .unwrap_or(false);
     let mut settings: Settings = settings_path(app)
         .ok()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str(&s).ok())
+        .and_then(|p| {
+            let bytes = std::fs::read(&p).ok()?;
+            let parsed = serde_json::from_slice(&bytes).ok();
+            if parsed.is_none() {
+                // The migrations below save right away; keep the old file.
+                let _ = crate::fsutil::set_aside(&p);
+            }
+            parsed
+        })
         .unwrap_or_default();
 
     if settings.download_dir.is_empty() {

@@ -6,7 +6,7 @@
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::AsyncWriteExt;
 
@@ -341,6 +341,31 @@ async fn begin_swap(app: &AppHandle, name: &'static str) -> Swap {
     }
 }
 
+/// Components being installed right now. Two installs of one component (the
+/// startup auto-update and a click on Update) would write the same download
+/// file at once.
+static INSTALLING: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+struct Installing(&'static str);
+
+impl Installing {
+    fn begin(name: &str) -> Result<Self, String> {
+        let name = component(name)?.name;
+        let mut all = INSTALLING.lock().unwrap();
+        if all.contains(&name) {
+            return Err(format!("{name} is already being installed."));
+        }
+        all.push(name);
+        Ok(Self(name))
+    }
+}
+
+impl Drop for Installing {
+    fn drop(&mut self) {
+        INSTALLING.lock().unwrap().retain(|n| *n != self.0);
+    }
+}
+
 pub fn gallerydl_path(app: &AppHandle) -> Result<PathBuf, String> {
     resolve(app, GALLERYDL).map(|(p, _)| p).ok_or_else(|| {
         "gallery-dl is not installed. Open the Components page to install it — it's what \
@@ -433,10 +458,17 @@ pub fn uninstall(app: &AppHandle, name: &str) -> Result<(), String> {
     if files.is_empty() {
         return Err(format!("Unknown binary: {name}"));
     }
+    let _installing = Installing::begin(name)?;
     let _swap = try_swap(name)?;
     for f in &files {
-        let _ = std::fs::remove_file(dir.join(f));
-        let _ = std::fs::remove_file(dir.join("previous").join(f));
+        for path in [dir.join(f), dir.join("previous").join(f)] {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("Could not delete {}: {e}", path.display()));
+                }
+                _ => {}
+            }
+        }
     }
     remove_leftovers(&dir, name);
     Ok(())
@@ -447,6 +479,11 @@ pub fn uninstall(app: &AppHandle, name: &str) -> Result<(), String> {
 /// are broken in a way a single reinstall doesn't fix. PATH-installed
 /// (unmanaged) tools are never touched.
 pub fn reset_all(app: &AppHandle) -> Result<(), String> {
+    // Refuse while anything is running or installing: Windows won't delete a
+    // running exe, so the wipe would stop halfway and break that download.
+    let _installing =
+        COMPONENTS.iter().map(|c| Installing::begin(c.name)).collect::<Result<Vec<_>, _>>()?;
+    let _swaps = COMPONENTS.iter().map(|c| try_swap(c.name)).collect::<Result<Vec<_>, _>>()?;
     if let Some((path, _)) = resolve(app, YTDLP) {
         let mut cmd = std::process::Command::new(&path);
         cmd.arg("--rm-cache-dir");
@@ -614,11 +651,48 @@ pub async fn list_versions(app: &AppHandle, name: &str) -> Result<Vec<String>, S
         .collect())
 }
 
-/// Build id of the latest release, or None when the lookup fails (offline,
-/// rate limited).
+/// How long a release lookup is reused. A launch asks for the same releases
+/// several times (the auto-update, the Components page, and again after every
+/// install), and GitHub allows only 60 anonymous requests an hour.
+const LATEST_TTL: Duration = Duration::from_secs(5 * 60);
+
+/// Latest build id seen per component, and when.
+static LATEST: std::sync::Mutex<Vec<(String, String, Instant)>> = std::sync::Mutex::new(Vec::new());
+
+/// Held during a component's lookup, so simultaneous checks share one request.
+static LOOKUPS: [tokio::sync::Mutex<()>; COMPONENTS.len()] =
+    [const { tokio::sync::Mutex::const_new(()) }; COMPONENTS.len()];
+
+fn known_latest(name: &str) -> Option<(String, Instant)> {
+    let all = LATEST.lock().unwrap();
+    all.iter().find(|(n, ..)| n == name).map(|(_, id, at)| (id.clone(), *at))
+}
+
+fn remember_latest(name: &str, id: &str) {
+    let mut all = LATEST.lock().unwrap();
+    all.retain(|(n, ..)| n != name);
+    all.push((name.into(), id.into(), Instant::now()));
+}
+
+/// Build id of the latest release. When the lookup fails (offline, rate
+/// limited), the last one seen this session, if any.
 async fn latest_build_id(name: &str, proxy: &str) -> Option<String> {
-    let repo = component(name).ok()?.release_repo;
-    latest_release(repo, proxy).await.ok().map(|r| build_id(name, &r))
+    let i = COMPONENTS.iter().position(|c| c.name == name)?;
+    let _lookup = LOOKUPS[i].lock().await;
+    let known = known_latest(name);
+    if let Some((id, at)) = &known {
+        if at.elapsed() < LATEST_TTL {
+            return Some(id.clone());
+        }
+    }
+    match latest_release(COMPONENTS[i].release_repo, proxy).await {
+        Ok(r) => {
+            let id = build_id(name, &r);
+            remember_latest(name, &id);
+            Some(id)
+        }
+        Err(_) => known.map(|(id, _)| id),
+    }
 }
 
 /// What can be learned about a component without the network.
@@ -673,7 +747,9 @@ pub async fn get_status(app: &AppHandle, check_latest: bool) -> Vec<BinaryStatus
             if check_latest {
                 latest_build_id(c.name, proxy).await
             } else {
-                None
+                // No request, but don't forget what's known either: a local
+                // refresh used to wipe every "update available".
+                known_latest(c.name).map(|(id, _)| id)
             }
         }
     }));
@@ -768,6 +844,7 @@ async fn stream_to_file(app: &AppHandle, name: &str, asset: &GhAsset, dest: &Pat
 }
 
 pub async fn install(app: &AppHandle, name: &str, version: Option<&str>) -> Result<(), String> {
+    let _installing = Installing::begin(name)?;
     let result = install_inner(app, name, version).await;
     match &result {
         Ok(()) => emit_progress(app, name, "done", 0, 0, None),
@@ -831,6 +908,9 @@ async fn install_inner(app: &AppHandle, name: &str, version: Option<&str>) -> Re
         Some(tag) => release_by_tag(repo, tag, &proxy).await?,
         None => latest_release(repo, &proxy).await?,
     };
+    if version.is_none() {
+        remember_latest(name, &build_id(name, &release));
+    }
     let asset = pick_asset(name, &release)?;
     // The new build downloads while the current one keeps working; only the
     // swap itself waits for running downloads and analyses to finish.
@@ -921,7 +1001,10 @@ fn extract_files(zip_path: &Path, dir: &Path, wanted: &[String]) -> Result<(), S
     let mut found = vec![false; wanted.len()];
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        let entry_name = entry.name().replace('\\', "/");
+        // An entry whose name can't be decoded isn't one of the wanted files.
+        let Ok(entry_name) = entry.name().map(|n| n.replace('\\', "/")) else {
+            continue;
+        };
         let base = entry_name.rsplit('/').next().unwrap_or(&entry_name);
         let Some(slot) = wanted.iter().position(|w| w == base) else {
             continue;
@@ -966,6 +1049,52 @@ mod tests {
         assert!(try_start_run(YTDLP).is_some());
     }
 
+    #[test]
+    fn extracts_only_the_wanted_files_from_a_compressed_archive() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("mediafetch-zip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join("a.zip");
+        let body = "ffmpeg ".repeat(5000);
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for name in ["build/readme.txt", "build/bin/ffmpeg.exe"] {
+            w.start_file(name, opts).unwrap();
+            w.write_all(body.as_bytes()).unwrap();
+        }
+        w.finish().unwrap();
+
+        let wanted = ["ffmpeg.exe".to_string(), "ffprobe.exe".to_string()];
+        let result = extract_files(&archive, &dir, &wanted);
+        let extracted = std::fs::read_to_string(dir.join("ffmpeg.exe"));
+        let readme = dir.join("readme.txt").exists();
+        let missing = extract_files(&archive, &dir, &["deno.exe".to_string()]);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        result.unwrap();
+        assert_eq!(extracted.unwrap(), body);
+        assert!(!readme);
+        assert!(missing.is_err());
+    }
+
+    #[test]
+    fn a_component_installs_only_once_at_a_time() {
+        let first = Installing::begin(FFMPEG).expect("nothing installing yet");
+        assert!(Installing::begin(FFMPEG).is_err());
+        drop(first);
+        assert!(Installing::begin(FFMPEG).is_ok());
+        assert!(Installing::begin("no-such-tool").is_err());
+    }
+
+    #[test]
+    fn a_recent_release_lookup_is_reused() {
+        remember_latest("cache-test", "1");
+        remember_latest("cache-test", "2");
+        assert_eq!(known_latest("cache-test").unwrap().0, "2");
+        assert!(known_latest("cache-test-unknown").is_none());
+    }
+
     fn release(tag: &str, name: Option<&str>, published_at: Option<&str>) -> GhRelease {
         GhRelease {
             tag_name: tag.into(),
@@ -979,6 +1108,7 @@ mod tests {
 
     fn install_crypto_provider() {
         // What main() does first thing; reqwest is built without one.
+        #[allow(deprecated)] // see main()
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
 
